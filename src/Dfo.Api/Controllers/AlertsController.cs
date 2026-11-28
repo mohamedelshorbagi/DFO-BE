@@ -41,7 +41,7 @@ public class AlertsController(DfoDbContext db, IAlertNotifier notifier) : Contro
         var a = new SearchAlert
         {
             UserId = Uid, Email = d.Email!.Trim(), Phone = d.Phone, NotifyWhatsApp = d.NotifyWhatsApp, Frequency = d.Frequency,
-            Purpose = ParseEnum<Purpose>(c.Purpose), Category = ParseEnum<Category>(c.Category),
+            Purpose = PurposeCodes.Parse(c.Purpose), Category = ParseEnum<Category>(c.Category),
             City = Clean(c.City), Type = Clean(c.Type), Query = c.Query?.Trim(), MinPrice = c.MinPrice, MaxPrice = c.MaxPrice
         };
         db.SearchAlerts.Add(a);
@@ -96,7 +96,7 @@ public class AlertsController(DfoDbContext db, IAlertNotifier notifier) : Contro
         a.Id, a.Email, a.Phone, a.NotifyWhatsApp, frequency = a.Frequency.ToString().ToLowerInvariant(), a.IsActive,
         criteria = new
         {
-            purpose = a.Purpose?.ToString().ToLowerInvariant() ?? "all", category = a.Category?.ToString().ToLowerInvariant(),
+            purpose = a.Purpose?.ToCode() ?? "all", category = a.Category?.ToString().ToLowerInvariant(),
             a.City, a.Type, a.Query, a.MinPrice, a.MaxPrice
         },
         a.MatchCount, a.CreatedAt, a.LastNotifiedAt

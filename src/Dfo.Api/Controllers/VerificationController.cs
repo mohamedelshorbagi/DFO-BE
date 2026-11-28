@@ -132,6 +132,28 @@ public class VerificationController(DfoDbContext db, IDataProtectionProvider dp,
         return Ok(new { data = ShapeOwner(v) });
     }
 
+    /// <summary>The owner's latest ownership review for one of their listings: status, reason/question from the reviewer, and the files they sent. Data is null when nothing was submitted yet.</summary>
+    [Authorize(Policy = "Owner"), HttpGet("properties/{propertyId:guid}/verification")]
+    public async Task<IActionResult> ForProperty(Guid propertyId)
+    {
+        if (!await db.Properties.AnyAsync(x => x.Id == propertyId && x.OwnerId == Uid))
+            throw ApiException.NotFound("Property not found.");   // 404 for other people's listings too
+        var v = await db.LegalVerifications.AsNoTracking().Include(x => x.Documents)
+            .Where(x => x.PropertyId == propertyId && x.OwnerId == Uid)
+            .OrderByDescending(x => x.SubmittedAt).FirstOrDefaultAsync();
+        return Ok(new { data = v is null ? null : ShapeOwnerDetail(v) });
+    }
+
+    /// <summary>Latest review per listing for everything the signed-in owner has submitted.</summary>
+    [Authorize(Policy = "Owner"), HttpGet("me/verifications")]
+    public async Task<IActionResult> Mine()
+    {
+        var all = await db.LegalVerifications.AsNoTracking().Include(x => x.Documents)
+            .Where(x => x.OwnerId == Uid).OrderByDescending(x => x.SubmittedAt).ToListAsync();
+        var latest = all.GroupBy(x => x.PropertyId).Select(g => ShapeOwnerDetail(g.First())).ToList();
+        return Ok(new { data = latest, meta = new { total = latest.Count } });
+    }
+
     // ---------- Staff ----------
     [Authorize(Policy = "Admin"), HttpGet("admin/verification-documents/{id:guid}/link")]
     public async Task<IActionResult> DocumentLink(Guid id)
@@ -268,6 +290,16 @@ public class VerificationController(DfoDbContext db, IDataProtectionProvider dp,
         "image/png" => h[0] == 0x89 && h[1] == 0x50 && h[2] == 0x4E && h[3] == 0x47,
         "image/jpeg" => h[0] == 0xFF && h[1] == 0xD8 && h[2] == 0xFF,
         _ => false
+    };
+
+    private static object ShapeOwnerDetail(LegalVerification v) => new
+    {
+        v.Id, v.PropertyId, v.ReferenceNumber, docType = v.DocType.ToString(),
+        reviewStatus = v.ReviewStatus.ToString(), v.SubmittedAt, estimatedReviewHours = 24,
+        v.RejectionReason, v.MoreInfoQuery, v.ReviewedAt,
+        canResubmit = v.ReviewStatus is VerificationReviewStatus.Rejected or VerificationReviewStatus.MoreInfoRequested,
+        // File metadata only: the national ID and the files themselves are never returned here.
+        documents = v.Documents.OrderBy(d => d.UploadedAt).Select(d => new { d.Id, d.Category, d.FileName, d.ContentType, d.SizeBytes, d.UploadedAt })
     };
 
     private static object ShapeOwner(LegalVerification v) => new

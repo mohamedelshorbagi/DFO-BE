@@ -38,6 +38,8 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
     public DbSet<Report> Reports => Set<Report>();
     public DbSet<MarketplaceSettings> Settings => Set<MarketplaceSettings>();
     public DbSet<TaxonomyItem> Taxonomies => Set<TaxonomyItem>();
+    public DbSet<Project> Projects => Set<Project>();
+    public DbSet<ProjectInquiry> ProjectInquiries => Set<ProjectInquiry>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -51,7 +53,7 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
             e.HasIndex(p => new { p.Status, p.Purpose, p.City, p.Type, p.Price });
             e.Property(p => p.Price).HasPrecision(18, 2);
             e.Property(p => p.DownPayment).HasPrecision(18, 2);
-            e.Property(p => p.Purpose).HasConversion<string>().HasMaxLength(16);
+            e.Property(p => p.Purpose).HasConversion<string>().HasMaxLength(32);
             e.Property(p => p.Category).HasConversion<string>().HasMaxLength(16);
             e.Property(p => p.Status).HasConversion<string>().HasMaxLength(32);
             e.Property(p => p.Availability).HasConversion<string>().HasMaxLength(32);
@@ -98,7 +100,7 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
         {
             e.HasIndex(a => a.UserId);
             e.Property(a => a.Frequency).HasConversion<string>().HasMaxLength(16);
-            e.Property(a => a.Purpose).HasConversion<string>().HasMaxLength(16);
+            e.Property(a => a.Purpose).HasConversion<string>().HasMaxLength(32);
             e.Property(a => a.Category).HasConversion<string>().HasMaxLength(16);
             e.Property(a => a.MinPrice).HasPrecision(18, 2);
             e.Property(a => a.MaxPrice).HasPrecision(18, 2);
@@ -122,6 +124,23 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
         });
         b.Entity<TaxonomyItem>().HasIndex(t => new { t.Kind, t.Key }).IsUnique();
         b.Entity<AuditLog>().HasIndex(a => a.Timestamp);
+
+        b.Entity<Project>(e =>
+        {
+            e.HasIndex(p => p.Slug).IsUnique();
+            e.HasIndex(p => new { p.Featured, p.CreatedAt });
+            e.Property(p => p.Slug).HasMaxLength(100);
+            e.Property(p => p.Status).HasMaxLength(32);
+            e.Property(p => p.StartingPrice).HasPrecision(18, 2);
+            e.Property(p => p.MaxPrice).HasPrecision(18, 2);
+            e.Property(p => p.TotalAreaAcres).HasPrecision(12, 2);
+        });
+        b.Entity<ProjectInquiry>(e =>
+        {
+            e.HasIndex(i => i.ProjectId);
+            e.HasIndex(i => i.SubmittedAt);
+            e.Property(i => i.PreferredContactMethod).HasMaxLength(16);
+        });
 
         b.Entity<AppUser>().Property(u => u.Role).HasConversion<string>().HasMaxLength(16);
     }

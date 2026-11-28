@@ -80,13 +80,13 @@ public class PropertyShaper(MediaUrlSigner signer, IHttpContextAccessor http, Df
                     memberSince = (o?.CreatedAt ?? p.CreatedAt).ToString("MMMM yyyy", CultureInfo.InvariantCulture)
                 },
                 verifiedOwner = o?.Verified ?? false,
-                verifiedListing = published,   // only listings that passed legal review are ever Published
+                verifiedListing = p.VerifiedOverride ?? published,   // by default only listings that passed legal review (Published) are verified; staff can override
                 sellerType = "Owner",
-                purpose = p.Purpose.ToString().ToLowerInvariant(),
+                purpose = p.Purpose.ToCode(),
                 category = p.Category.ToString().ToLowerInvariant(),
                 p.Type, p.Price, p.DownPayment, p.InstallmentYears,
                 monthlyInstallment = Monthly(p), p.Location, p.LocationAr, p.City, p.Compound,
-                p.Lat, p.Lng, p.Bedrooms, p.Bathrooms, p.Area, p.Finishing, p.Delivery, p.Description, p.Featured,
+                p.Lat, p.Lng, p.OwnedSinceYear, p.Bedrooms, p.Bathrooms, p.Area, p.Finishing, p.Delivery, p.Description, p.Featured,
                 amenities = Amenities(p),
                 status = p.Status == ListingStatus.PendingVerification ? "Pending Verification" : p.Status.ToString(),
                 availability = p.Availability switch

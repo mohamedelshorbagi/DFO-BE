@@ -49,10 +49,17 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
         var counts = await db.Properties.AsNoTracking().Where(p => ids.Contains(p.OwnerId))
             .GroupBy(p => p.OwnerId).Select(g => new { g.Key, Submitted = g.Count(), Active = g.Count(p => p.Status == ListingStatus.Published) })
             .ToDictionaryAsync(x => x.Key);
+        var viewingCounts = await db.Viewings.AsNoTracking().Where(v => ids.Contains(v.BuyerId) || ids.Contains(v.OwnerId))
+            .Select(v => new { v.BuyerId, v.OwnerId }).ToListAsync();
+        var verifs = await db.LegalVerifications.AsNoTracking().Where(v => ids.Contains(v.OwnerId))
+            .OrderByDescending(v => v.SubmittedAt).Select(v => new { v.OwnerId, v.NationalIdEncrypted }).ToListAsync();
+        var maskedIds = verifs.GroupBy(v => v.OwnerId).ToDictionary(g => g.Key, g => MaskId(g.First().NationalIdEncrypted));
         return Ok(new
         {
             data = page.Select(u => new
             {
+                totalViewingsCount = viewingCounts.Count(v => v.BuyerId == u.Id || v.OwnerId == u.Id),
+                nationalIdMasked = maskedIds.GetValueOrDefault(u.Id),
                 u.Id, u.Name, email = u.Email, phone = u.PhoneNumber, role = u.Role.ToString().ToLowerInvariant(),
                 status = u.Suspended ? "suspended" : "active", u.Verified, u.SuspendedReason, u.SuspendedAt,
                 submittedListingsCount = counts.GetValueOrDefault(u.Id)?.Submitted ?? 0,
@@ -96,6 +103,57 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
         Audit(dto.Verified ? "user.verify" : "user.unverify", "user", id, "");
         await db.SaveChangesAsync();
         return Ok(new { data = new { u.Id, u.Verified } });
+    }
+
+    public record AdminEditUserDto(string? Name, string? Email, string? Phone, string? Title);
+
+    /// <summary>Staff correct a user's contact details (e.g. a typo in the email). Role, suspension and verification have their own endpoints.</summary>
+    [Authorize(Policy = "Admin"), HttpPut("admin/users/{id}")]
+    public async Task<IActionResult> EditUser(string id, AdminEditUserDto dto)
+    {
+        var u = await Find(id);
+        if (u.Role == UserRole.Admin && !User.IsInRole("admin")) throw ApiException.Forbidden("Only an admin can edit an admin.");
+        var changes = new List<string>();
+
+        if (dto.Name is not null)
+        {
+            var name = dto.Name.Trim();
+            if (name.Length < 2 || name.Length > 100) throw ApiException.BadRequest("Name must be between 2 and 100 characters.");
+            if (name != u.Name) { changes.Add("name"); u.Name = name; }
+        }
+        if (!string.IsNullOrWhiteSpace(dto.Email) && !string.Equals(dto.Email.Trim(), u.Email, StringComparison.OrdinalIgnoreCase))
+        {
+            var mail = dto.Email.Trim();
+            if (!Regex.IsMatch(mail, @"^[^@\s]+@[^@\s]+\.[^@\s]+$")) throw ApiException.BadRequest("Please enter a valid email address.");
+            var existing = await users.FindByEmailAsync(mail);
+            if (existing is not null && existing.Id != u.Id) throw ApiException.Conflict("That email is already registered to another account.");
+            var r1 = await users.SetEmailAsync(u, mail);
+            if (!r1.Succeeded) throw ApiException.BadRequest(string.Join("; ", r1.Errors.Select(e => e.Description)));
+            await users.SetUserNameAsync(u, mail);
+            changes.Add("email");
+        }
+        if (dto.Phone is not null)
+        {
+            string? phone = null;
+            if (dto.Phone.Trim().Length > 0)
+            {
+                phone = ProfileRules.NormalizeEgyptianPhone(dto.Phone) ?? throw ApiException.BadRequest("Please enter a valid Egyptian mobile number.");
+                if (await db.Users.AnyAsync(x => x.PhoneNumber == phone && x.Id != u.Id)) throw ApiException.Conflict("That phone number is linked to another account.");
+            }
+            if (phone != u.PhoneNumber) { changes.Add("phone"); u.PhoneNumber = phone; }
+        }
+        if (dto.Title is not null)
+        {
+            var title = dto.Title.Trim();
+            u.Title = title.Length == 0 ? null : title[..Math.Min(title.Length, 100)];
+            changes.Add("title");
+        }
+        if (changes.Count == 0) return Ok(new { data = new { u.Id } });
+        var res = await users.UpdateAsync(u);
+        if (!res.Succeeded) throw ApiException.BadRequest(string.Join("; ", res.Errors.Select(e => e.Description)));
+        Audit("user.edit", "user", id, string.Join(",", changes));
+        await db.SaveChangesAsync();
+        return Ok(new { data = new { u.Id, u.Name, email = u.Email, phone = u.PhoneNumber, u.Title } });
     }
 
     // Role changes (including creating admins) are admin-only; moderators cannot escalate anyone.
@@ -178,6 +236,18 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
                 action = r.Action, reason = r.Reason, notes = r.Reason, timestamp = DateTime.SpecifyKind(r.Timestamp, DateTimeKind.Utc)
             })
         });
+    }
+
+    /// <summary>Staff set or clear the "verified" badge on a listing, independent of its publish status.</summary>
+    [Authorize(Policy = "Admin"), HttpPost("admin/listings/{id:guid}/verify")]
+    public async Task<IActionResult> VerifyListing(Guid id, VerifyDto dto)
+    {
+        var p = await db.Properties.FirstOrDefaultAsync(x => x.Id == id) ?? throw ApiException.NotFound("Listing not found.");
+        p.VerifiedOverride = dto.Verified;
+        db.ReviewHistory.Add(new ReviewHistory { PropertyId = p.Id, AdminId = Uid, Action = dto.Verified ? "verify" : "unverify", Reason = null });
+        Audit(dto.Verified ? "listing.verify" : "listing.unverify", "listing", id.ToString(), "");
+        await db.SaveChangesAsync();
+        return Ok(new { data = new { p.Id, verifiedListing = dto.Verified } });
     }
 
     [Authorize(Policy = "Admin"), HttpPost("admin/listings/{id:guid}/{verb}")]
@@ -298,7 +368,8 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
     }
 
     // ---------- Taxonomies ----------
-    private static readonly string[] Kinds = ["propertyType", "finishing", "amenity", "city", "compound"];
+    private static readonly string[] Kinds = ["propertyType", "finishing", "amenity", "city", "compound", "district"];
+    private static bool IsArea(string kind) => kind is "compound" or "district";
     public record TaxonomyDto(string Kind, string Key, string En, string? Ar, string? Category, string? Icon, string? ParentKey);
 
     [AllowAnonymous, HttpGet("taxonomies")]
@@ -315,7 +386,11 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
                 supportedLocations = all.Where(t => t.Kind == "city").Select(c => new
                 {
                     cityKey = c.Key, city = c.En, cityAr = c.Ar,
-                    compounds = all.Where(t => t.Kind == "compound" && t.ParentKey == c.Key).Select(t => t.En)
+                    // Names of every area (compounds and districts), kept for older clients...
+                    compounds = all.Where(t => IsArea(t.Kind) && t.ParentKey == c.Key).Select(t => t.En),
+                    // ...and the same areas with their ids and kind, so admins can rename or remove them.
+                    areas = all.Where(t => IsArea(t.Kind) && t.ParentKey == c.Key)
+                        .Select(t => new { id = t.Id, key = t.Key, name = t.En, nameAr = t.Ar, kind = t.Kind })
                 })
             }
         });
@@ -326,14 +401,39 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
     {
         if (!Kinds.Contains(d.Kind)) throw ApiException.BadRequest("Unknown taxonomy kind.");
         if (string.IsNullOrWhiteSpace(d.Key) || string.IsNullOrWhiteSpace(d.En)) throw ApiException.BadRequest("Key and English name are required.");
-        if (d.Kind == "compound" && !await db.Taxonomies.AnyAsync(t => t.Kind == "city" && t.Key == d.ParentKey))
-            throw ApiException.BadRequest("A compound needs an existing parent city key.");
+        if (IsArea(d.Kind) && !await db.Taxonomies.AnyAsync(t => t.Kind == "city" && t.Key == d.ParentKey))
+            throw ApiException.BadRequest("A compound or district needs an existing parent city key.");
         if (await db.Taxonomies.AnyAsync(t => t.Kind == d.Kind && t.Key == d.Key)) throw ApiException.Conflict("That key already exists.");
         var t = new TaxonomyItem { Kind = d.Kind, Key = d.Key.Trim(), En = d.En.Trim(), Ar = d.Ar?.Trim() ?? d.En.Trim(), Category = d.Category, Icon = d.Icon, ParentKey = d.ParentKey };
         db.Taxonomies.Add(t);
         Audit("taxonomy.add", "taxonomy", $"{t.Kind}:{t.Key}", t.En);
         await db.SaveChangesAsync();
         return Created($"/api/v1/taxonomies", new { data = new { t.Id, t.Kind, t.Key } });
+    }
+
+    public record UpdateTaxonomyDto(string? En, string? Ar, string? Kind, string? Category, string? Icon);
+
+    /// <summary>Rename an item, or switch an area between compound and district. The key never changes, so existing listings keep working.</summary>
+    [Authorize(Policy = "Admin"), HttpPut("admin/taxonomies/{id:guid}")]
+    public async Task<IActionResult> UpdateTaxonomy(Guid id, UpdateTaxonomyDto d)
+    {
+        var t = await db.Taxonomies.FirstOrDefaultAsync(x => x.Id == id) ?? throw ApiException.NotFound("Not found.");
+        if (d.En is not null)
+        {
+            if (string.IsNullOrWhiteSpace(d.En)) throw ApiException.BadRequest("English name cannot be empty.");
+            t.En = d.En.Trim();
+        }
+        if (d.Ar is not null) t.Ar = string.IsNullOrWhiteSpace(d.Ar) ? t.En : d.Ar.Trim();
+        if (d.Kind is not null && d.Kind != t.Kind)
+        {
+            if (!IsArea(t.Kind) || !IsArea(d.Kind)) throw ApiException.BadRequest("Only compounds and districts can switch kind.");
+            t.Kind = d.Kind;
+        }
+        if (d.Category is not null) t.Category = d.Category;
+        if (d.Icon is not null) t.Icon = d.Icon;
+        Audit("taxonomy.update", "taxonomy", $"{t.Kind}:{t.Key}", t.En);
+        await db.SaveChangesAsync();
+        return Ok(new { data = new { t.Id, t.Kind, t.Key, t.En, t.Ar } });
     }
 
     [Authorize(Policy = "Admin"), HttpDelete("admin/taxonomies/{id:guid}")]

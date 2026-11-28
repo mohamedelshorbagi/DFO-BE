@@ -1,7 +1,26 @@
 namespace Dfo.Domain;
 
 public enum UserRole { Buyer, Owner, Admin, Moderator }
-public enum Purpose { Sale, Rent }
+public enum Purpose { Sale, Rent, StrugglingToRepay }
+
+/// <summary>Wire format of <see cref="Purpose"/>: sale | rent | struggling_to_repay.</summary>
+public static class PurposeCodes
+{
+    public static string ToCode(this Purpose p) => p switch
+    {
+        Purpose.StrugglingToRepay => "struggling_to_repay",
+        Purpose.Rent => "rent",
+        _ => "sale"
+    };
+
+    public static Purpose? Parse(string? s) => s?.Trim().ToLowerInvariant().Replace("_", "").Replace("-", "") switch
+    {
+        "sale" => Purpose.Sale,
+        "rent" => Purpose.Rent,
+        "strugglingtorepay" => Purpose.StrugglingToRepay,
+        _ => null
+    };
+}
 public enum Category { Residential, Commercial }
 public enum ListingStatus { Draft, PendingVerification, Approved, Published, Rejected, Paused, Archived }
 public enum Availability { Available, UnderOffer, SoldOrRented }
@@ -28,6 +47,7 @@ public class Property
     public string? Compound { get; set; }
     public double? Lat { get; set; }
     public double? Lng { get; set; }
+    public int? OwnedSinceYear { get; set; }   // year the owner acquired it (shown on installment-takeover listings)
     public int Bedrooms { get; set; }
     public int Bathrooms { get; set; }
     public double Area { get; set; }
@@ -37,6 +57,7 @@ public class Property
     public string AmenitiesJson { get; set; } = "[]";   // JSON array of strings; small, always read with the listing
     public bool Featured { get; set; }
     public bool Flagged { get; set; }
+    public bool? VerifiedOverride { get; set; }   // staff decision on the "verified" badge; null = derived from the listing status
     public DateTime? PublishedAt { get; set; }
     public ListingStatus Status { get; set; } = ListingStatus.Draft;
     public Availability Availability { get; set; } = Availability.Available;

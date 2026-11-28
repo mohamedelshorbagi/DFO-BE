@@ -80,6 +80,8 @@ public record RegisterDto(string Name, string Email, string Password, string? Ph
 public record LoginDto(string Email, string Password);
 public record ForgotPasswordDto(string Email);
 public record ResetPasswordDto(string Email, string Token, string NewPassword);
+public record UpdateProfileDto(string Name, string? Email, string? Phone, string? Title);
+public record ChangePasswordDto(string CurrentPassword, string NewPassword);
 
 [ApiController]
 [Route("api/v1/auth")]
@@ -254,6 +256,82 @@ public class AuthController(UserManager<AppUser> users, TokenService tokens, Dfo
         return Ok(new { data = Shape(user) });
     }
 
+    /// <summary>Edit my own name, email, phone and title. Role, verification and suspension are never touched here.</summary>
+    [Authorize, HttpPut("/api/v1/me")]
+    public async Task<IActionResult> UpdateMe(UpdateProfileDto dto)
+    {
+        var user = await users.FindByIdAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!)
+                   ?? throw ApiException.NotFound("User not found.");
+
+        var name = (dto.Name ?? "").Trim();
+        if (name.Length < 2 || name.Length > 100) throw ApiException.BadRequest("Full name must be between 2 and 100 characters.");
+
+        var emailAddr = string.IsNullOrWhiteSpace(dto.Email) ? user.Email! : dto.Email.Trim();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(emailAddr, @"^[^@\s]+@[^@\s]+\.[^@\s]+$"))
+            throw ApiException.BadRequest("Please enter a valid email address.");
+
+        string? phone = null;
+        if (!string.IsNullOrWhiteSpace(dto.Phone))
+        {
+            phone = ProfileRules.NormalizeEgyptianPhone(dto.Phone)
+                    ?? throw ApiException.BadRequest("Please enter a valid Egyptian mobile number (e.g. 01012345678).");
+            if (await db.Users.AnyAsync(u => u.PhoneNumber == phone && u.Id != user.Id))
+                throw ApiException.Conflict("This phone number is already linked to another account.");
+        }
+
+        var emailChanged = !string.Equals(emailAddr, user.Email, StringComparison.OrdinalIgnoreCase);
+        if (emailChanged)
+        {
+            var existing = await users.FindByEmailAsync(emailAddr);
+            if (existing is not null && existing.Id != user.Id) throw ApiException.Conflict("This email address is already registered to another account.");
+            var e = await users.SetEmailAsync(user, emailAddr);
+            if (!e.Succeeded) throw ApiException.BadRequest(string.Join("; ", e.Errors.Select(x => x.Description)));
+            await users.SetUserNameAsync(user, emailAddr);   // login is by email
+        }
+
+        user.Name = name;
+        user.PhoneNumber = phone;
+        user.Title = string.IsNullOrWhiteSpace(dto.Title) ? null : dto.Title.Trim()[..Math.Min(dto.Title.Trim().Length, 100)];
+        var r = await users.UpdateAsync(user);
+        if (!r.Succeeded) throw ApiException.BadRequest(string.Join("; ", r.Errors.Select(x => x.Description)));
+
+        // The access token carries the name and email, so hand back a fresh one.
+        return Ok(new { data = new { token = tokens.Create(user), user = Shape(user) } });
+    }
+
+    /// <summary>Change my password while signed in. Every other device is signed out; this one gets a fresh session.</summary>
+    [Authorize, HttpPost("change-password")]
+    [Microsoft.AspNetCore.RateLimiting.EnableRateLimiting("auth")]
+    public async Task<IActionResult> ChangePassword(ChangePasswordDto dto)
+    {
+        var user = await users.FindByIdAsync(User.FindFirstValue(ClaimTypes.NameIdentifier)!)
+                   ?? throw ApiException.NotFound("User not found.");
+        if (string.IsNullOrEmpty(dto.CurrentPassword)) throw ApiException.BadRequest("Please enter your current password.");
+        if (string.IsNullOrEmpty(dto.NewPassword)) throw ApiException.BadRequest("Please enter a new password.");
+        if (dto.NewPassword == dto.CurrentPassword) throw ApiException.BadRequest("The new password must be different from the current one.");
+
+        var result = await users.ChangePasswordAsync(user, dto.CurrentPassword, dto.NewPassword);   // also rotates the security stamp
+        if (!result.Succeeded)
+        {
+            if (result.Errors.Any(e => e.Code == "PasswordMismatch"))
+            {
+                await users.AccessFailedAsync(user);   // counts toward lockout so this can't be used to guess the password
+                throw ApiException.BadRequest("Current password is incorrect.");
+            }
+            throw ApiException.BadRequest(string.Join("; ", result.Errors.Select(e => e.Description)));
+        }
+
+        await RefreshTokenRevoker.RevokeAllForUser(db, user.Id);
+        await StartSession(user);
+        var to = user.Email!;
+        _ = Task.Run(async () =>
+        {
+            try { await email.SendAsync(to, "Your DFO password was changed", "Your password was just changed. If this was not you, reset it now and contact support."); }
+            catch (Exception) { }
+        });
+        return Ok(new { data = new { token = tokens.Create(user), user = Shape(user) } });
+    }
+
     // ---------- helpers ----------
     private async Task StartSession(AppUser user)
     {
@@ -308,4 +386,17 @@ public static class RefreshTokenRevoker
     public static Task<int> RevokeAllForUser(DfoDbContext db, string userId) =>
         db.RefreshTokens.Where(x => x.UserId == userId && x.RevokedAt == null)
             .ExecuteUpdateAsync(s => s.SetProperty(x => x.RevokedAt, DateTime.UtcNow));
+}
+
+public static class ProfileRules
+{
+    /// <summary>Returns +20XXXXXXXXXX for a valid Egyptian mobile number (01x..., +201x..., 00201x...), otherwise null.</summary>
+    public static string? NormalizeEgyptianPhone(string? raw)
+    {
+        var digits = new string((raw ?? "").Where(c => char.IsDigit(c) || c == '+').ToArray());
+        digits = digits.StartsWith("0020") ? "+20" + digits[4..] : digits;
+        digits = digits.StartsWith("+20") ? "0" + digits[3..] : digits;
+        digits = digits.StartsWith("20") && digits.Length == 12 ? "0" + digits[2..] : digits;
+        return System.Text.RegularExpressions.Regex.IsMatch(digits, @"^01[0125]\d{8}$") ? "+20" + digits[1..] : null;
+    }
 }

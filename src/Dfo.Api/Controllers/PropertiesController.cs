@@ -10,7 +10,7 @@ using Microsoft.EntityFrameworkCore;
 public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : ControllerBase
 {
     public record PropertyQuery(
-        Purpose? Purpose, Category? Category, string? City, string? Type,
+        string? Purpose, Category? Category, string? City, string? Type,
         decimal? MinPrice, decimal? MaxPrice, string? Q, string? Sort, int? Cursor, int? Limit);
 
     [HttpGet]
@@ -19,7 +19,11 @@ public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : Cont
         var q = db.Properties.AsNoTracking().Include(p => p.Images)
             .Where(p => p.Status == ListingStatus.Published);
 
-        if (f.Purpose is { } pu) q = q.Where(p => p.Purpose == pu);
+        if (!string.IsNullOrWhiteSpace(f.Purpose))
+        {
+            var pu = PurposeCodes.Parse(f.Purpose) ?? throw ApiException.BadRequest("purpose must be sale, rent or struggling_to_repay.");
+            q = q.Where(p => p.Purpose == pu);
+        }
         if (f.Category is { } ca) q = q.Where(p => p.Category == ca);
         if (!string.IsNullOrWhiteSpace(f.City)) q = q.Where(p => p.City == f.City);
         if (!string.IsNullOrWhiteSpace(f.Type)) q = q.Where(p => p.Type == f.Type);
@@ -94,12 +98,13 @@ public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : Cont
         string Title, string? TitleAr, Purpose Purpose, Category Category, string Type, decimal Price,
         decimal? DownPayment, int? InstallmentYears, string Location, string? LocationAr, string City,
         string? Compound, int Bedrooms, int Bathrooms, double Area, string? Finishing, string? Delivery,
-        string Description, List<string>? Amenities = null);
+        string Description, List<string>? Amenities = null, int? OwnedSinceYear = null);
 
     [Authorize(Policy = "Owner"), HttpPost]
     public async Task<IActionResult> Create(CreatePropertyDto d)
     {
         if (d.Price <= 0 || d.Area <= 0) throw ApiException.BadRequest("Price and area must be positive.");
+        if (d.OwnedSinceYear is { } oy && (oy < 1950 || oy > DateTime.UtcNow.Year)) throw ApiException.BadRequest("ownedSinceYear is not a valid year.");
 
         // Server owns the listing code (DH-YYYY-000123) — never the client.
         var seq = await db.NextValueAsync("ListingCodeSeq");
@@ -111,7 +116,7 @@ public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : Cont
             Type = d.Type, Price = d.Price, DownPayment = d.DownPayment, InstallmentYears = d.InstallmentYears,
             Location = d.Location, LocationAr = d.LocationAr, City = d.City, Compound = d.Compound,
             Bedrooms = d.Bedrooms, Bathrooms = d.Bathrooms, Area = d.Area, Finishing = d.Finishing,
-            Delivery = d.Delivery, Description = d.Description,
+            Delivery = d.Delivery, Description = d.Description, OwnedSinceYear = d.OwnedSinceYear,
             AmenitiesJson = System.Text.Json.JsonSerializer.Serialize(CleanAmenities(d.Amenities)),
             Status = ListingStatus.PendingVerification
         };

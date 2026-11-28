@@ -16,7 +16,7 @@ builder.Host.UseSerilog((ctx, cfg) => cfg.ReadFrom.Configuration(ctx.Configurati
 builder.Services.AddControllers().AddJsonOptions(o =>
 {
     o.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-    o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(JsonNamingPolicy.CamelCase));
+    o.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter(new DfoEnumNaming()));
 });
 
 builder.Services.AddDbContext<DfoDbContext>(o =>
@@ -185,3 +185,10 @@ app.MapHub<ChatHub>("/api/v1/hubs/chat");
 app.Run();
 
 public partial class Program;
+
+/// <summary>camelCase enum names, except Purpose.StrugglingToRepay which the frontend spells struggling_to_repay.</summary>
+public sealed class DfoEnumNaming : JsonNamingPolicy
+{
+    public override string ConvertName(string name) =>
+        name == nameof(Dfo.Domain.Purpose.StrugglingToRepay) ? "struggling_to_repay" : CamelCase.ConvertName(name);
+}
