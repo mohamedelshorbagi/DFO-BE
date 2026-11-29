@@ -40,6 +40,9 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
     public DbSet<TaxonomyItem> Taxonomies => Set<TaxonomyItem>();
     public DbSet<Project> Projects => Set<Project>();
     public DbSet<ProjectInquiry> ProjectInquiries => Set<ProjectInquiry>();
+    public DbSet<CmsBanner> CmsBanners => Set<CmsBanner>();
+    public DbSet<CmsSection> CmsSections => Set<CmsSection>();
+    public DbSet<CmsPage> CmsPages => Set<CmsPage>();
 
     protected override void OnModelCreating(ModelBuilder b)
     {
@@ -140,6 +143,18 @@ public class DfoDbContext(DbContextOptions<DfoDbContext> options) : IdentityDbCo
             e.HasIndex(i => i.ProjectId);
             e.HasIndex(i => i.SubmittedAt);
             e.Property(i => i.PreferredContactMethod).HasMaxLength(16);
+        });
+
+        b.Entity<CmsBanner>(e =>
+        {
+            e.Property(x => x.CtaAction).HasMaxLength(32);
+            e.Property(x => x.Theme).HasMaxLength(16);
+            e.Property(x => x.Placement).HasMaxLength(32);
+        });
+        b.Entity<CmsPage>(e =>
+        {
+            e.HasIndex(x => x.Slug).IsUnique();
+            e.Property(x => x.Slug).HasMaxLength(100);
         });
 
         b.Entity<AppUser>().Property(u => u.Role).HasConversion<string>().HasMaxLength(16);

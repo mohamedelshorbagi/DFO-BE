@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Dfo.Application;
 using Dfo.Domain;
 using Dfo.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
@@ -98,7 +99,8 @@ public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : Cont
         string Title, string? TitleAr, Purpose Purpose, Category Category, string Type, decimal Price,
         decimal? DownPayment, int? InstallmentYears, string Location, string? LocationAr, string City,
         string? Compound, int Bedrooms, int Bathrooms, double Area, string? Finishing, string? Delivery,
-        string Description, List<string>? Amenities = null, int? OwnedSinceYear = null);
+        string Description, List<string>? Amenities = null, int? OwnedSinceYear = null,
+        List<VicinityItem>? VicinityCommute = null);
 
     [Authorize(Policy = "Owner"), HttpPost]
     public async Task<IActionResult> Create(CreatePropertyDto d)
@@ -117,16 +119,12 @@ public class PropertiesController(DfoDbContext db, PropertyShaper shaper) : Cont
             Location = d.Location, LocationAr = d.LocationAr, City = d.City, Compound = d.Compound,
             Bedrooms = d.Bedrooms, Bathrooms = d.Bathrooms, Area = d.Area, Finishing = d.Finishing,
             Delivery = d.Delivery, Description = d.Description, OwnedSinceYear = d.OwnedSinceYear,
-            AmenitiesJson = System.Text.Json.JsonSerializer.Serialize(CleanAmenities(d.Amenities)),
+            AmenitiesJson = System.Text.Json.JsonSerializer.Serialize(ListingDetails.CleanAmenities(d.Amenities)),
+            VicinityJson = System.Text.Json.JsonSerializer.Serialize(ListingDetails.CleanVicinity(d.VicinityCommute)),
             Status = ListingStatus.PendingVerification
         };
         db.Properties.Add(p);
         await db.SaveChangesAsync();
         return CreatedAtAction(nameof(Get), new { id = p.Id }, new { data = await shaper.One(p) });
     }
-
-    // Free-text list from the client: cap the count and length so it can't be used to bloat rows.
-    private static List<string> CleanAmenities(List<string>? raw) =>
-        (raw ?? []).Select(a => (a ?? "").Trim()).Where(a => a.Length > 0).Select(a => a.Length > 80 ? a[..80] : a)
-            .Distinct(StringComparer.OrdinalIgnoreCase).Take(30).ToList();
 }

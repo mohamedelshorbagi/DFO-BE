@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Dfo.Application;
 using Dfo.Domain;
 using Dfo.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
@@ -370,7 +371,7 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
     // ---------- Taxonomies ----------
     private static readonly string[] Kinds = ["propertyType", "finishing", "amenity", "city", "compound", "district"];
     private static bool IsArea(string kind) => kind is "compound" or "district";
-    public record TaxonomyDto(string Kind, string Key, string En, string? Ar, string? Category, string? Icon, string? ParentKey);
+    public record TaxonomyDto(string Kind, string? Key, string En, string? Ar, string? Category, string? Icon, string? ParentKey);
 
     [AllowAnonymous, HttpGet("taxonomies")]
     public async Task<IActionResult> Taxonomies()
@@ -385,7 +386,7 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
                 amenities = all.Where(t => t.Kind == "amenity").Select(t => new { id = t.Key, en = t.En, ar = t.Ar, category = t.Category }),
                 supportedLocations = all.Where(t => t.Kind == "city").Select(c => new
                 {
-                    cityKey = c.Key, city = c.En, cityAr = c.Ar,
+                    id = c.Id, cityKey = c.Key, city = c.En, cityAr = c.Ar,
                     // Names of every area (compounds and districts), kept for older clients...
                     compounds = all.Where(t => IsArea(t.Kind) && t.ParentKey == c.Key).Select(t => t.En),
                     // ...and the same areas with their ids and kind, so admins can rename or remove them.
@@ -400,15 +401,45 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
     public async Task<IActionResult> AddTaxonomy(TaxonomyDto d)
     {
         if (!Kinds.Contains(d.Kind)) throw ApiException.BadRequest("Unknown taxonomy kind.");
-        if (string.IsNullOrWhiteSpace(d.Key) || string.IsNullOrWhiteSpace(d.En)) throw ApiException.BadRequest("Key and English name are required.");
+        if (string.IsNullOrWhiteSpace(d.En)) throw ApiException.BadRequest("English name is required.");
+        var name = d.En.Trim();
+        if (name.Length is < 2 or > 100 || (d.Ar?.Trim().Length ?? 0) > 100)
+            throw ApiException.BadRequest("Names must be between 2 and 100 characters.");
         if (IsArea(d.Kind) && !await db.Taxonomies.AnyAsync(t => t.Kind == "city" && t.Key == d.ParentKey))
             throw ApiException.BadRequest("A compound or district needs an existing parent city key.");
-        if (await db.Taxonomies.AnyAsync(t => t.Kind == d.Kind && t.Key == d.Key)) throw ApiException.Conflict("That key already exists.");
-        var t = new TaxonomyItem { Kind = d.Kind, Key = d.Key.Trim(), En = d.En.Trim(), Ar = d.Ar?.Trim() ?? d.En.Trim(), Category = d.Category, Icon = d.Icon, ParentKey = d.ParentKey };
+
+        // The same name may exist in two cities, but not twice in one city (as a compound or a district).
+        if (d.Kind == "city" && await db.Taxonomies.AnyAsync(t => t.Kind == "city" && t.En == name))
+            throw ApiException.Conflict($"\"{name}\" already exists.");
+        if (IsArea(d.Kind) && await db.Taxonomies.AnyAsync(t =>
+                (t.Kind == "compound" || t.Kind == "district") && t.ParentKey == d.ParentKey && t.En == name))
+            throw ApiException.Conflict($"\"{name}\" already exists in this city.");
+
+        var key = d.Key?.Trim();
+        if (string.IsNullOrEmpty(key)) key = await NewTaxonomyKey(d.Kind, name, d.ParentKey);
+        else if (await db.Taxonomies.AnyAsync(t => t.Kind == d.Kind && t.Key == key))
+            throw ApiException.Conflict("That key already exists.");
+
+        var t = new TaxonomyItem
+        {
+            Kind = d.Kind, Key = key, En = name, Ar = string.IsNullOrWhiteSpace(d.Ar) ? name : d.Ar.Trim(),
+            Category = d.Category, Icon = d.Icon, ParentKey = IsArea(d.Kind) ? d.ParentKey : null
+        };
         db.Taxonomies.Add(t);
         Audit("taxonomy.add", "taxonomy", $"{t.Kind}:{t.Key}", t.En);
         await db.SaveChangesAsync();
         return Created($"/api/v1/taxonomies", new { data = new { t.Id, t.Kind, t.Key } });
+    }
+
+    /// <summary>A free key made from the name: slugged, prefixed with the city for areas, random when the name has no Latin letters.</summary>
+    private async Task<string> NewTaxonomyKey(string kind, string name, string? parentKey)
+    {
+        var slug = CmsRules.Slug(name);
+        if (slug.Length == 0) slug = Guid.NewGuid().ToString("N")[..8];
+        var stem = IsArea(kind) ? $"{parentKey}-{slug}" : slug;
+        var key = stem;
+        for (var n = 2; await db.Taxonomies.AnyAsync(t => t.Kind == kind && t.Key == key); n++) key = $"{stem}-{n}";
+        return key;
     }
 
     public record UpdateTaxonomyDto(string? En, string? Ar, string? Kind, string? Category, string? Icon);
@@ -440,8 +471,16 @@ public class AdminController(DfoDbContext db, UserManager<AppUser> users, Proper
     public async Task<IActionResult> DeleteTaxonomy(Guid id)
     {
         var t = await db.Taxonomies.FirstOrDefaultAsync(x => x.Id == id) ?? throw ApiException.NotFound("Not found.");
-        if (t.Kind == "city" && await db.Taxonomies.AnyAsync(x => x.Kind == "compound" && x.ParentKey == t.Key))
-            throw ApiException.Conflict("Remove this city's compounds first.");
+        if (t.Kind == "city")
+        {
+            // Listings store the city name, so removing a city they use would strand them outside every filter.
+            var inUse = await db.Properties.CountAsync(p => p.City == t.En && p.Status != ListingStatus.Archived);
+            if (inUse > 0)
+                throw ApiException.Conflict($"\"{t.En}\" is used by {inUse} listing(s). Archive or move them before removing the city.");
+            // Its compounds and districts only exist inside it.
+            db.Taxonomies.RemoveRange(await db.Taxonomies
+                .Where(x => (x.Kind == "compound" || x.Kind == "district") && x.ParentKey == t.Key).ToListAsync());
+        }
         db.Taxonomies.Remove(t);
         Audit("taxonomy.delete", "taxonomy", $"{t.Kind}:{t.Key}", t.En);
         await db.SaveChangesAsync();

@@ -44,23 +44,39 @@ public static class TaxonomySeeder
         Amenity("maid_room", "Maid Room with Bathroom", "غرفة مربية بحمام", "Layout");
         Amenity("solar", "Solar Energy System", "طاقة شمسية", "Green");
 
-        void City(string en, string ar, params string[] compounds)
+        // Areas are written as "Name" (a compound) or "*Name" (a district).
+        void City(string en, string ar, params string[] areas)
         {
             var key = Slug(en);
             items.Add(new TaxonomyItem { Kind = "city", Key = key, En = en, Ar = ar });
-            foreach (var c in compounds)
-                items.Add(new TaxonomyItem { Kind = "compound", Key = $"{key}-{Slug(c)}", En = c, Ar = c, ParentKey = key });
+            foreach (var raw in areas)
+            {
+                var name = raw.TrimStart('*');
+                items.Add(new TaxonomyItem
+                {
+                    Kind = raw.StartsWith('*') ? "district" : "compound",
+                    Key = $"{key}-{Slug(name)}", En = name, Ar = name, ParentKey = key
+                });
+            }
         }
-        City("New Cairo", "القاهرة الجديدة", "Palm Hills New Cairo", "Mivida", "Villette SODIC", "Mountain View iCity", "Hyde Park");
-        City("Sheikh Zayed", "الشيخ زايد", "Allegria SODIC", "Beverly Hills", "Karmell", "Cairo Gate", "Etapa");
-        City("North Coast", "الساحل الشمالي", "Marassi", "Hacienda Bay", "Hacienda Red", "Silversands", "Almaza Bay");
-        City("6th of October", "٦ أكتوبر", "Palm Hills October", "O West Orascom", "Sun Capital", "Badya");
-        City("El Gouna", "الجونة", "G-Cribs", "Fanadir Bay", "Ancient Sands", "Tawila");
-        City("Maadi", "المعادي", "Degla Maadi", "Sarayet El Maadi", "Maadi Heights");
-        City("New Capital", "العاصمة الإدارية", "IL Bosco", "Vinci", "Al Maqsad", "Celia");
+        City("New Cairo", "القاهرة الجديدة", "Palm Hills New Cairo", "Mivida", "Villette SODIC", "Mountain View iCity", "Hyde Park",
+            "Madinaty", "Rehab City", "CFC Business Park", "Katameya Heights",
+            "*Fifth Settlement (Districts 1-5)", "*North 90th Street", "*Golden Square");
+        City("Sheikh Zayed", "الشيخ زايد", "Allegria SODIC", "Beverly Hills", "Karmell", "Cairo Gate", "Etapa",
+            "Zayed Central Plaza", "West Gate Business Hub", "ZED Towers", "Al Rabwa", "*District 1-16 Sheikh Zayed");
+        City("North Coast", "الساحل الشمالي", "Marassi", "Hacienda Bay", "Hacienda Red", "Silversands", "Almaza Bay",
+            "Fouka Bay", "Telal North Coast", "*Sidi Abdel Rahman", "*Ras El Hekma");
+        City("6th of October", "٦ أكتوبر", "Palm Hills October", "O West Orascom", "Sun Capital", "Badya", "Dreamland",
+            "*West Somid", "*Al Motamayez District", "*1st - 12th District October");
+        City("El Gouna", "الجونة", "G-Cribs", "Fanadir Bay", "Ancient Sands", "Tawila",
+            "*El Gouna Lagoon District", "*Abu Tig Marina", "*Kafr El Gouna");
+        City("Maadi", "المعادي", "*Degla Maadi", "*Sarayet El Maadi", "*Maadi Heights", "*Zahraa El Maadi",
+            "*Corniche El Maadi", "*New Maadi", "*Old Maadi");
+        City("New Capital", "العاصمة الإدارية", "IL Bosco", "Vinci", "Al Maqsad", "Celia", "Botanica New Capital",
+            "*MU23 Mixed-Use District", "*R7 Residential District", "*R8 Residential District", "*Downtown Business District");
 
-        // City rows and their compounds travel together; every other kind stands alone.
-        items.RemoveAll(i => have.Contains(i.Kind == "compound" ? "city" : i.Kind));
+        // City rows and their areas travel together; every other kind stands alone.
+        items.RemoveAll(i => have.Contains(i.Kind is "compound" or "district" ? "city" : i.Kind));
         if (items.Count == 0) return;
         db.Taxonomies.AddRange(items);
         try { await db.SaveChangesAsync(); }

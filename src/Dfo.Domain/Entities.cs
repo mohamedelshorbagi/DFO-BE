@@ -55,6 +55,7 @@ public class Property
     public string? Delivery { get; set; }
     public string Description { get; set; } = "";
     public string AmenitiesJson { get; set; } = "[]";   // JSON array of strings; small, always read with the listing
+    public string VicinityJson { get; set; } = "[]";    // JSON array of VicinityItem: nearby landmarks and commute times
     public bool Featured { get; set; }
     public bool Flagged { get; set; }
     public bool? VerifiedOverride { get; set; }   // staff decision on the "verified" badge; null = derived from the listing status
@@ -67,6 +68,9 @@ public class Property
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public List<PropertyImage> Images { get; set; } = new();
 }
+
+/// <summary>A landmark near a listing and how long it takes to get there, as typed by the owner.</summary>
+public record VicinityItem(string Name, string? NameAr = null, string? Time = null, string? TimeAr = null, string? Icon = null);
 
 public class PropertyImage
 {

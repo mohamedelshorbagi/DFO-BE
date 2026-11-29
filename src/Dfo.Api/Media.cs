@@ -88,6 +88,7 @@ public class PropertyShaper(MediaUrlSigner signer, IHttpContextAccessor http, Df
                 monthlyInstallment = Monthly(p), p.Location, p.LocationAr, p.City, p.Compound,
                 p.Lat, p.Lng, p.OwnedSinceYear, p.Bedrooms, p.Bathrooms, p.Area, p.Finishing, p.Delivery, p.Description, p.Featured,
                 amenities = Amenities(p),
+                vicinityCommute = Vicinity(p),
                 status = p.Status == ListingStatus.PendingVerification ? "Pending Verification" : p.Status.ToString(),
                 availability = p.Availability switch
                 {
@@ -106,6 +107,12 @@ public class PropertyShaper(MediaUrlSigner signer, IHttpContextAccessor http, Df
     public static decimal? Monthly(Property p) =>
         p.DownPayment is { } d && p.InstallmentYears is > 0 and var y && p.Price > d
             ? Math.Round((p.Price - d) / (y * 12), 0) : null;
+
+    public static VicinityItem[] Vicinity(Property p)
+    {
+        try { return JsonSerializer.Deserialize<VicinityItem[]>(p.VicinityJson) ?? []; }
+        catch (JsonException) { return []; }
+    }
 
     public static string[] Amenities(Property p)
     {
