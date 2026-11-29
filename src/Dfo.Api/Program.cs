@@ -11,7 +11,20 @@ using Microsoft.IdentityModel.Tokens;
 using Serilog;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Host.UseSerilog((ctx, cfg) => cfg.ReadFrom.Configuration(ctx.Configuration).WriteTo.Console());
+builder.Host.UseSerilog((ctx, cfg) =>
+{
+    cfg.ReadFrom.Configuration(ctx.Configuration).WriteTo.Console();
+    // Rolling daily log files in ../logs (a "logs" folder next to the app folder). Override with Logging:Directory
+    // (relative to the app folder, or an absolute path). If the folder is not writable, the API keeps running with console logs only.
+    try
+    {
+        var dir = Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, ctx.Configuration["Logging:Directory"] ?? Path.Combine("..", "logs")));
+        Directory.CreateDirectory(dir);
+        cfg.WriteTo.File(Path.Combine(dir, "dfo-.log"), rollingInterval: RollingInterval.Day, retainedFileCountLimit: 30,
+            fileSizeLimitBytes: 20_000_000, rollOnFileSizeLimit: true, shared: true);
+    }
+    catch (Exception e) { Console.Error.WriteLine($"File logging disabled: {e.Message}"); }
+});
 
 builder.Services.AddControllers().AddJsonOptions(o =>
 {

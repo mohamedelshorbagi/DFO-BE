@@ -74,3 +74,7 @@ _ReSharper*/
 Thumbs.db
 ehthumbs.db
 Desktop.ini
+
+# runtime logs
+logs/
+*.log

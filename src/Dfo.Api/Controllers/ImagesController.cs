@@ -4,11 +4,7 @@ using Dfo.Infrastructure;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using SixLabors.ImageSharp;
-using SixLabors.ImageSharp.Formats.Jpeg;
-using SixLabors.ImageSharp.Formats.Png;
-using SixLabors.ImageSharp.Formats.Webp;
-using SixLabors.ImageSharp.Processing;
+using SkiaSharp;
 
 [ApiController]
 [Route("api/v1")]
@@ -71,45 +67,63 @@ public class ImagesController(DfoDbContext db, MediaUrlSigner signer, PropertySh
     /// <summary>Decode, validate, strip metadata, re-encode. The client's bytes are never stored or served as-is.</summary>
     private async Task<(int w, int h)> Process(IFormFile f, string key, List<string> written, CancellationToken ct)
     {
-        await using var s = f.OpenReadStream();
-        ImageInfo info;
-        try { info = await Image.IdentifyAsync(s, ct); }
-        catch (Exception ex) when (ex is UnknownImageFormatException or InvalidImageContentException or NotSupportedException)
-        { throw ApiException.BadRequest($"'{f.FileName}' is not a valid image."); }
+        using var ms = new MemoryStream();
+        await f.CopyToAsync(ms, ct);
+        ms.Position = 0;
 
-        var fmt = info.Metadata.DecodedImageFormat;
-        if (fmt is not (JpegFormat or PngFormat or WebpFormat))
+        using var codec = SKCodec.Create(ms);   // reads the header only: nothing is decoded yet
+        if (codec is null) throw ApiException.BadRequest($"'{f.FileName}' is not a valid image.");
+
+        if (codec.EncodedFormat is not (SKEncodedImageFormat.Jpeg or SKEncodedImageFormat.Png or SKEncodedImageFormat.Webp))
             throw ApiException.BadRequest("Only JPEG, PNG or WebP images are allowed.");
+        var info = codec.Info;
         if ((long)info.Width * info.Height > MaxPixels) throw ApiException.BadRequest("Image dimensions are too large.");
-        if (info.Width < 400 || info.Height < 300) throw ApiException.BadRequest("Image must be at least 400x300 pixels.");
+        var swap = codec.EncodedOrigin is SKEncodedOrigin.LeftTop or SKEncodedOrigin.RightTop or SKEncodedOrigin.RightBottom or SKEncodedOrigin.LeftBottom;
+        var (ow, oh) = swap ? (info.Height, info.Width) : (info.Width, info.Height);
+        if (ow < 400 || oh < 300) throw ApiException.BadRequest("Image must be at least 400x300 pixels.");
 
-        s.Position = 0;
-        Image img;
-        try { img = await Image.LoadAsync(s, ct); }
-        catch (Exception ex) when (ex is InvalidImageContentException or NotSupportedException)
-        { throw ApiException.BadRequest($"'{f.FileName}' is corrupt."); }
+        using var decoded = SKBitmap.Decode(codec, new SKImageInfo(info.Width, info.Height, SKColorType.Rgba8888, SKAlphaType.Premul));
+        if (decoded is null) throw ApiException.BadRequest($"'{f.FileName}' is corrupt.");
 
-        using (img)
-        {
-            img.Mutate(c => c.AutoOrient());
-            // Re-encoding drops the original bytes, but metadata (EXIF GPS, camera serials) is carried over unless cleared.
-            img.Metadata.ExifProfile = null; img.Metadata.IccProfile = null; img.Metadata.XmpProfile = null; img.Metadata.IptcProfile = null;
-
-            var (w, h) = (img.Width, img.Height);
-            await Save(img, HiEdge, 85, Path.Combine(Root, $"{key}.hi.jpg"), written, ct);
-            await Save(img, LoEdge, 60, Path.Combine(Root, $"{key}.lo.jpg"), written, ct);
-            return (w, h);
-        }
+        using var oriented = Orient(decoded, codec.EncodedOrigin, ow, oh);
+        // JPEG re-encoding writes no EXIF/ICC/XMP, so GPS and camera serials are dropped.
+        await Save(oriented, HiEdge, 85, Path.Combine(Root, $"{key}.hi.jpg"), written, ct);
+        await Save(oriented, LoEdge, 60, Path.Combine(Root, $"{key}.lo.jpg"), written, ct);
+        return (ow, oh);
     }
 
-    private static async Task Save(Image src, int edge, int quality, string path, List<string> written, CancellationToken ct)
+    /// <summary>Applies the EXIF orientation onto an opaque white canvas (transparent PNGs would otherwise turn black as JPEG).</summary>
+    private static SKBitmap Orient(SKBitmap src, SKEncodedOrigin o, int w, int h)
     {
-        using var copy = src.Clone(c => c.Resize(new ResizeOptions
+        var m = o switch
         {
-            Size = new Size(edge, edge), Mode = ResizeMode.Max   // keeps aspect ratio, never upscales past the edge cap
-        }));
+            SKEncodedOrigin.TopRight    => new SKMatrix(-1, 0, w, 0, 1, 0, 0, 0, 1),
+            SKEncodedOrigin.BottomRight => new SKMatrix(-1, 0, w, 0, -1, h, 0, 0, 1),
+            SKEncodedOrigin.BottomLeft  => new SKMatrix(1, 0, 0, 0, -1, h, 0, 0, 1),
+            SKEncodedOrigin.LeftTop     => new SKMatrix(0, 1, 0, 1, 0, 0, 0, 0, 1),
+            SKEncodedOrigin.RightTop    => new SKMatrix(0, -1, w, 1, 0, 0, 0, 0, 1),
+            SKEncodedOrigin.RightBottom => new SKMatrix(0, -1, w, -1, 0, h, 0, 0, 1),
+            SKEncodedOrigin.LeftBottom  => new SKMatrix(0, 1, 0, -1, 0, h, 0, 0, 1),
+            _ => SKMatrix.Identity
+        };
+        var dst = new SKBitmap(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque));
+        using var canvas = new SKCanvas(dst);
+        canvas.Clear(SKColors.White);
+        canvas.SetMatrix(m);
+        canvas.DrawBitmap(src, 0, 0);
+        return dst;
+    }
+
+    private static async Task Save(SKBitmap src, int edge, int quality, string path, List<string> written, CancellationToken ct)
+    {
+        var scale = Math.Min(1.0, (double)edge / Math.Max(src.Width, src.Height));   // keeps aspect ratio, never upscales
+        var (w, h) = (Math.Max(1, (int)Math.Round(src.Width * scale)), Math.Max(1, (int)Math.Round(src.Height * scale)));
+        using var resized = src.Resize(new SKImageInfo(w, h, SKColorType.Rgba8888, SKAlphaType.Opaque), new SKSamplingOptions(SKCubicResampler.Mitchell))
+            ?? throw ApiException.BadRequest("Image could not be processed.");
+        using var image = SKImage.FromBitmap(resized);
+        using var data = image.Encode(SKEncodedImageFormat.Jpeg, quality);
         written.Add(path);
-        await copy.SaveAsJpegAsync(path, new JpegEncoder { Quality = quality }, ct);
+        await System.IO.File.WriteAllBytesAsync(path, data.ToArray(), ct);
     }
 
     // ---------- Manage ----------
